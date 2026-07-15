@@ -1,0 +1,69 @@
+name: Build whisper.cpp (Windows Vulkan)
+
+# 手動実行専用のワークフロー。
+# 公式 ggml-org/whisper.cpp のリリースタグを取得し、
+# GitHub のクリーンな Windows 仮想マシン上で Vulkan 有効ビルドを行う。
+# 成果物は Actions の Artifacts からダウンロードできる。
+
+on:
+  workflow_dispatch:
+
+env:
+  # ビルド対象の whisper.cpp 公式リリースタグ（更新したいときはここを変える）
+  WHISPER_REF: v1.9.1
+  # Vulkan SDK のバージョン（2026-07-15 時点の最新）
+  VULKAN_VERSION: 1.4.350.0
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout whisper.cpp（公式リポジトリ・タグ固定）
+        uses: actions/checkout@v4
+        with:
+          repository: ggml-org/whisper.cpp
+          ref: ${{ env.WHISPER_REF }}
+
+      - name: ソースのコミットIDを記録（出所証明用）
+        shell: pwsh
+        run: |
+          Write-Host "whisper.cpp ref: $env:WHISPER_REF"
+          git rev-parse HEAD
+
+      - name: Vulkan SDK をインストール
+        shell: pwsh
+        run: |
+          $v = $env:VULKAN_VERSION
+          $out = "$env:RUNNER_TEMP\vulkan_sdk.exe"
+          $urls = @(
+            "https://sdk.lunarg.com/sdk/download/$v/windows/vulkansdk-windows-X64-$v.exe",
+            "https://sdk.lunarg.com/sdk/download/$v/windows/VulkanSDK-$v-Installer.exe"
+          )
+          $ok = $false
+          foreach ($u in $urls) {
+            Write-Host "trying: $u"
+            curl.exe -f -s -o $out -L $u
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+          }
+          if (-not $ok) { throw "Vulkan SDK のダウンロードに失敗しました" }
+          & $out --accept-licenses --default-answer --confirm-command install
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\$v"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\$v\Bin"
+
+      - name: CMake 設定（Vulkan 有効）
+        shell: pwsh
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON -DBUILD_SHARED_LIBS=ON
+
+      - name: ビルド
+        shell: pwsh
+        run: cmake --build build --config Release --parallel
+
+      - name: 成果物の SHA256 を記録（手元ファイルとの突合用）
+        shell: pwsh
+        run: Get-ChildItem build\bin\Release -File | Get-FileHash -Algorithm SHA256 | Format-Table Hash, Path -AutoSize | Out-String -Width 300
+
+      - name: 成果物をアップロード
+        uses: actions/upload-artifact@v4
+        with:
+          name: whisper-vulkan-windows
+          path: build\bin\Release\
